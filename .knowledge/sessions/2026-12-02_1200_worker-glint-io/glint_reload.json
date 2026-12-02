@@ -1,0 +1,20 @@
+{
+  "description": "Glintsmith 2.2.1 check: glint and outline render on an enchanted sword (first person); spark profile of all threads while config/glintsmith.json is edited from outside between the shots 'before' and 'after' (the edit is done by the worker's watcher when shots/before.png appears); the log must show 'glintsmith.json changed on disk, reloading.' and 'after' the new colour.",
+  "world": {"mode": "create", "name": "PerfTest-glint-io", "gamemode": "creative", "worldType": "flat"},
+  "on_error": "abort",
+  "steps": [
+    {"op": "cmds", "interval": 0.3,
+     "commands": ["gamerule doDaylightCycle false", "gamerule doWeatherCycle false", "gamerule doMobSpawning false",
+                  "weather clear", "time set noon", "difficulty peaceful"]},
+    {"op": "tp", "dimension": "minecraft:overworld", "pos": [0.5, -60, 0.5], "yaw": 0, "pitch": 20},
+    {"op": "wait_chunks", "timeout": 60},
+    {"op": "director", "cmd": "options", "perspective": "first"},
+    {"op": "cmd", "command": "item replace entity @s weapon.mainhand with minecraft:diamond_sword[minecraft:enchantments={levels:{\"minecraft:sharpness\":5}}]"},
+    {"op": "wait", "seconds": 4},
+    {"op": "cmd", "command": "sparkc profiler start --thread * --interval 4", "wait": 2},
+    {"op": "screenshot", "name": "before"},
+    {"op": "wait", "seconds": 40, "note": "the watcher edits config/glintsmith.json now"},
+    {"op": "screenshot", "name": "after"},
+    {"op": "cmd", "command": "sparkc profiler stop --save-to-file", "wait": 10}
+  ]
+}
