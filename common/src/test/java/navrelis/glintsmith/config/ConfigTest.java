@@ -583,7 +583,7 @@ class ConfigTest {
 	}
 
 	@Test
-	void tickReloadsExternalChangesOnlyEveryTwentyTicksAndIgnoresOwnSaves() throws IOException {
+	void checkThenTickReloadsExternalChangesAndIgnoresOwnSaves() throws IOException {
 		ConfigManager m = ConfigManager.forPath(file());
 		m.load();
 		AtomicInteger notifications = new AtomicInteger();
@@ -594,6 +594,7 @@ class ConfigTest {
 		edited.outline.thickness = 3.0f;
 		m.save(edited);
 		assertEquals(1, notifications.get());
+		m.checkForChange();
 		for (int i = 0; i < 100; i++) {
 			m.tick();
 		}
@@ -602,19 +603,80 @@ class ConfigTest {
 		// external change
 		Files.writeString(file(), "{\"outline\": {\"thickness\": 6}}");
 		Files.setLastModifiedTime(file(), FileTime.fromMillis(System.currentTimeMillis() + 5000));
-		for (int i = 0; i < 19; i++) {
-			m.tick();
-		}
-		assertEquals(3.0f, m.get().outline.thickness, "not checked before the 20th tick");
+		m.checkForChange();
 		m.tick();
 		assertEquals(6.0f, m.get().outline.thickness);
 		assertEquals(2, notifications.get());
 
 		// unchanged afterwards
+		m.checkForChange();
 		for (int i = 0; i < 100; i++) {
 			m.tick();
 		}
 		assertEquals(2, notifications.get());
+	}
+
+	@Test
+	void tickDoesNoFileSystemCall() throws IOException {
+		ConfigManager m = ConfigManager.forPath(file());
+		m.load();
+		Files.writeString(file(), "{\"outline\": {\"thickness\": 6}}");
+		Files.setLastModifiedTime(file(), FileTime.fromMillis(System.currentTimeMillis() + 5000));
+		for (int i = 0; i < 100; i++) {
+			m.tick();
+		}
+		assertEquals(7.5f, m.get().outline.thickness, "tick() alone must not look at the file");
+	}
+
+	@Test
+	void ownSaveAfterADetectedChangeCancelsThePendingReload() throws IOException {
+		ConfigManager m = ConfigManager.forPath(file());
+		m.load();
+		Files.writeString(file(), "{\"outline\": {\"thickness\": 6}}");
+		Files.setLastModifiedTime(file(), FileTime.fromMillis(System.currentTimeMillis() + 5000));
+		m.checkForChange();
+		GlintsmithConfig edited = m.get().copy();
+		edited.outline.thickness = 3.0f;
+		m.save(edited);
+		AtomicInteger notifications = new AtomicInteger();
+		m.addListener(c -> notifications.incrementAndGet());
+		m.tick();
+		assertEquals(0, notifications.get());
+		assertEquals(3.0f, m.get().outline.thickness);
+	}
+
+	@Test
+	void checkerThreadFindsAChangeAndStopsCleanly() throws IOException, InterruptedException {
+		ConfigManager m = ConfigManager.forPath(file());
+		m.load();
+		m.startChecker();
+		m.startChecker();
+		try {
+			assertEquals(1, checkerThreads().size(), "one named thread, started once");
+			assertTrue(checkerThreads().get(0).isDaemon());
+			Files.writeString(file(), "{\"outline\": {\"thickness\": 6}}");
+			Files.setLastModifiedTime(file(), FileTime.fromMillis(System.currentTimeMillis() + 5000));
+			long deadline = System.currentTimeMillis() + 10_000;
+			while (m.get().outline.thickness != 6.0f && System.currentTimeMillis() < deadline) {
+				m.tick();
+				Thread.sleep(50);
+			}
+			assertEquals(6.0f, m.get().outline.thickness);
+		} finally {
+			m.stopChecker();
+		}
+		assertTrue(checkerThreads().isEmpty(), "thread ended after stopChecker()");
+		m.stopChecker();
+	}
+
+	private static List<Thread> checkerThreads() {
+		List<Thread> threads = new ArrayList<>();
+		for (Thread thread : Thread.getAllStackTraces().keySet()) {
+			if (thread.isAlive() && ConfigManager.CHECKER_THREAD_NAME.equals(thread.getName())) {
+				threads.add(thread);
+			}
+		}
+		return threads;
 	}
 
 	@Test
@@ -626,6 +688,7 @@ class ConfigTest {
 		AtomicInteger notifications = new AtomicInteger();
 		m.addListener(c -> notifications.incrementAndGet());
 		for (int i = 0; i < 100; i++) {
+			m.checkForChange();
 			m.tick();
 		}
 		assertEquals(1, notifications.get());

@@ -66,6 +66,7 @@ public final class GlintsmithClient {
 		guarded("glint system", GlintSystem::init);
 		guarded("gap fix", () -> initGapFix(config));
 		guarded("glint texture list", () -> GuiHooks.texturePresets = GlintTextures::presetSpecs);
+		guarded("config checker", config::startChecker);
 
 		LOGGER.info("Glintsmith initialised.");
 	}
@@ -87,6 +88,7 @@ public final class GlintsmithClient {
 	/** The client is about to stop. */
 	public static void onClientStopping(Minecraft client) {
 		OutlineSystem.onClientStopping(client);
+		ConfigManager.instance().stopChecker();
 	}
 
 	/** The tags were (re)loaded: the rule engine forgets what it resolved from tags. */

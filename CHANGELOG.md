@@ -1,6 +1,16 @@
 # Changelog
 
-## 2.2.0 (unreleased)
+## 2.2.1 (Fabric 1.21.1) — unreleased
+
+### Fixed
+
+- Short client freezes on slow or busy disks: the check whether `config/glintsmith.json` changed on disk no longer runs on
+  the render thread. A daemon thread ("Glintsmith config checker") looks at the file's modification time and size once a
+  second, as before, and the client tick only reloads when that thread found a change. One reported case blocked the
+  game for 2.3 s in that check on Windows. Our own saves still never trigger a reload; nothing runs on a dedicated
+  server, and the thread stops when the client stops.
+
+## 2.2.0 (Fabric 1.21.1) — 2026-10-31
 
 ### Added
 

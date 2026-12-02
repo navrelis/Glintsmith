@@ -13,6 +13,10 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import com.google.gson.JsonParseException;
@@ -26,25 +30,33 @@ import org.slf4j.LoggerFactory;
 /**
  * Loads, saves and live-reloads {@code config/glintsmith.json}.
  * <p>
- * Use {@link #instance()} in the game. Everything runs on the calling thread, there are no background threads:
- * call {@link #tick()} once per client tick for live reload. Nothing here throws to the caller; problems are logged
- * once and kept in {@link #lastError()} for the UI.
+ * Use {@link #instance()} in the game. Loading and saving run on the calling thread. For live reload,
+ * {@link #startChecker()} starts one daemon thread that looks at the file's modification time and size once a second,
+ * so no file-system call happens on the render thread; {@link #tick()}, called once per client tick, only reads the
+ * flag that thread sets and reloads. Nothing here throws to the caller; problems are logged once and kept in
+ * {@link #lastError()} for the UI.
  * <p>
  * This class knows nothing about rendering. Listeners (for example the rule engine cache) are added from outside.
  */
 public final class ConfigManager {
 	public static final String FILE_NAME = "glintsmith.json";
 	private static final Logger LOGGER = LoggerFactory.getLogger("Glintsmith/Config");
-	private static final int CHECK_INTERVAL_TICKS = 20;
+	/** How often the checker thread looks at the file: 20 ticks, like the check on the client tick before 2.2.1. */
+	private static final long CHECK_INTERVAL_MS = 1000L;
+	static final String CHECKER_THREAD_NAME = "Glintsmith config checker";
 
 	private final Path file;
 	private final List<Consumer<GlintsmithConfig>> listeners = new CopyOnWriteArrayList<>();
 	private volatile GlintsmithConfig current = new GlintsmithConfig().sanitize();
 	private volatile String lastError;
-	private int tickCounter;
-	/** Modification time and size of the file as we last read or wrote it; -1 when it did not exist. */
+	/** Set by the checker thread when the file differs from what we last read or wrote; consumed by {@link #tick()}. */
+	private final AtomicBoolean changePending = new AtomicBoolean();
+	/** Modification time and size of the file as we last read or wrote it; -1 when it did not exist. Guarded by this. */
 	private long knownModified = -1L;
 	private long knownSize = -1L;
+	/** Counts the reads and writes of the file, so a check that overlapped one of them is dropped. Guarded by this. */
+	private long stampGeneration;
+	private ScheduledExecutorService checker;
 
 	private ConfigManager(Path file) {
 		this.file = file;
@@ -188,30 +200,75 @@ public final class ConfigManager {
 	}
 
 	/**
-	 * Call once per client tick. Every 20th call checks whether the file changed on disk (and was not written by us)
-	 * and reloads it.
+	 * Call once per client tick. Does no file-system call: reloads the file if the checker thread found that it
+	 * changed on disk (and was not written by us).
 	 */
 	public void tick() {
-		if (++tickCounter < CHECK_INTERVAL_TICKS) {
+		if (changePending.getAndSet(false)) {
+			LOGGER.info("{} changed on disk, reloading.", FILE_NAME);
+			load();
+		}
+	}
+
+	/**
+	 * Starts the daemon thread that checks the file for changes once a second. Call from the client only; does nothing
+	 * if it already runs.
+	 */
+	public synchronized void startChecker() {
+		if (checker != null) {
 			return;
 		}
-		tickCounter = 0;
+		checker = Executors.newSingleThreadScheduledExecutor(task -> {
+			Thread thread = new Thread(task, CHECKER_THREAD_NAME);
+			thread.setDaemon(true);
+			return thread;
+		});
+		checker.scheduleWithFixedDelay(this::checkForChange, CHECK_INTERVAL_MS, CHECK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+	}
+
+	/**
+	 * Stops the checker thread, if it runs, and waits up to a second for it to end.
+	 */
+	public void stopChecker() {
+		ScheduledExecutorService stopping;
+		synchronized (this) {
+			stopping = checker;
+			checker = null;
+		}
+		if (stopping == null) {
+			return;
+		}
+		stopping.shutdownNow();
+		try {
+			stopping.awaitTermination(1, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	/**
+	 * One check of the checker thread: compares the file's modification time and size with what we last read or
+	 * wrote and, if they differ, leaves the reload to the next {@link #tick()}. A check that overlapped a load or save
+	 * is dropped, so our own writes never trigger a reload. Package-private for tests.
+	 */
+	void checkForChange() {
+		long generation;
+		synchronized (this) {
+			generation = stampGeneration;
+		}
 		long modified = -1L;
 		long size = -1L;
 		try {
 			BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
 			modified = attributes.lastModifiedTime().toMillis();
 			size = attributes.size();
-		} catch (IOException ignored) {
+		} catch (IOException | RuntimeException ignored) {
 			// missing file: modified stays -1
 		}
-		boolean changed;
 		synchronized (this) {
-			changed = modified != knownModified || size != knownSize;
-		}
-		if (changed) {
-			LOGGER.info("{} changed on disk, reloading.", FILE_NAME);
-			load();
+			if (generation == stampGeneration && (modified != knownModified || size != knownSize)) {
+				changePending.set(true);
+			}
 		}
 	}
 
@@ -260,7 +317,10 @@ public final class ConfigManager {
 		}
 	}
 
+	/** Called with the lock held, after every read and write of the file. */
 	private void recordStamp() {
+		stampGeneration++;
+		changePending.set(false);
 		try {
 			BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
 			knownModified = attributes.lastModifiedTime().toMillis();
