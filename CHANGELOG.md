@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.2.1 (Fabric 1.21.1) — unreleased
+## 2.2.2 (Fabric 1.21.1)
+
+New mod icon.
+
+## 2.2.1 (Fabric 1.21.1)
 
 ### Fixed
 
